@@ -11,12 +11,37 @@ a task — synced to Microsoft ToDo with reminders.
 
 ## What this mod changes
 
-- Timezone is configurable via the `MS_TIMEZONE` environment variable (defaults
-  to `Europe/Rome`) instead of being hardcoded.
-- The metadata-extraction prompt understands relative dates in **both English
-  and Italian** (e.g. "Friday" / "venerdì", "in two weeks" / "tra due settimane").
+Compared to the upstream OB1 server, this version swaps the deep-research /
+citation module for a full **Microsoft ToDo** integration and adds CRUD on
+thoughts.
 
-> _Add your own notes here describing further changes you make._
+**Added**
+
+- **Microsoft ToDo sync (entirely new).** Full Microsoft Graph integration:
+  OAuth token handling with refresh-token rotation and access-token caching
+  (`ms_graph_tokens` table), and create / list / update / complete / delete of
+  tasks — plus reminders and timezone-aware due dates.
+- **Four new ToDo tools:** `list_todo_tasks`, `complete_todo_task`,
+  `update_todo_task`, `delete_todo_task`.
+- **Two new thought tools:** `update_thought` and `delete_thought` (the original
+  had no edit/delete).
+- **Auto-sync on capture:** `capture_thought` now creates a ToDo task
+  automatically when a thought carries a *future* date.
+- **Richer metadata extraction:** three new fields — `due_date`, `due_time`,
+  `task_title` — and relative-date understanding in **both English and Italian**
+  (e.g. "Friday" / "venerdì", "in two weeks" / "tra due settimane").
+- **Two-way thought ↔ task linkage:** thoughts store `ms_todo_task_id`;
+  completing/deleting a task closes the linked thought (`completed_at` +
+  `closed_reason`), and the ToDo tools accept either a Microsoft task ID or a
+  thought UUID.
+- **Configurable timezone** via the `MS_TIMEZONE` env var (default `Europe/Rome`)
+  instead of a hardcoded value.
+
+**Removed**
+
+- The upstream `search` and `fetch` tools for deep-research / citations (and the
+  `OPEN_BRAIN_CITATION_BASE_URL` variable). If you need those, take them from the
+  [upstream repo](https://github.com/NateBJones-Projects/OB1).
 
 ## Features
 
