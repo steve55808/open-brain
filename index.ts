@@ -2,7 +2,7 @@
 // Original project: https://github.com/NateBJones-Projects/OB1
 // Licensed under FSL-1.1-MIT. See LICENSE.md. Original Copyright 2026 Nate B. Jones.
 
-import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import "@supabase/functions-js/edge-runtime.d.ts";
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPTransport } from "@hono/mcp";
