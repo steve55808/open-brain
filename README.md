@@ -48,6 +48,14 @@ they were never part of it (see the note at the end of this section).
   To add them, copy the two tools from the
   [upstream repo](https://github.com/NateBJones-Projects/OB1).
 
+  **Do you need them?** Not for full MCP clients like **Claude** (Desktop,
+  claude.ai, Claude Code), which call the real tools by name (`search_thoughts`,
+  `list_thoughts`, `capture_thought`, …). `search`/`fetch` are read-only,
+  reduced-shape aliases that only matter for **ChatGPT** connector / deep-research
+  sessions, where ChatGPT requires those exact tool names (and uses
+  `OPEN_BRAIN_CITATION_BASE_URL` for citation links). Add them only if you plan to
+  connect ChatGPT to the same Open Brain.
+
 ## Features
 
 The server exposes these MCP tools:
