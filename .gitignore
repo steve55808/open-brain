@@ -6,10 +6,18 @@
 # Dependencies
 node_modules/
 
+# Supabase CLI (created by `supabase init` / `link` — never commit)
+supabase/.temp/
+supabase/.branches/
+supabase/.env
+
 # Editor / OS
 .DS_Store
 Thumbs.db
+desktop.ini
 .idea/
+*.swp
+*~
 
 # Logs
 *.log
