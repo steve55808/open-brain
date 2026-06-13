@@ -11,9 +11,10 @@ a task — synced to Microsoft ToDo with reminders.
 
 ## What this mod changes
 
-Compared to the upstream OB1 server, this version swaps the deep-research /
-citation module for a full **Microsoft ToDo** integration and adds CRUD on
-thoughts.
+Compared to the upstream OB1 server, this version adds a full **Microsoft ToDo**
+integration and CRUD on thoughts. It also doesn't include upstream's `search` /
+`fetch` tools — but those were added upstream *after* this mod was branched, so
+they were never part of it (see the note at the end of this section).
 
 **Added**
 
@@ -37,10 +38,14 @@ thoughts.
 - **Configurable timezone** via the `MS_TIMEZONE` env var (default `Europe/Rome`)
   instead of a hardcoded value.
 
-**Removed**
+**Not included (added upstream later)**
 
-- The upstream `search` and `fetch` tools for deep-research / citations (and the
-  `OPEN_BRAIN_CITATION_BASE_URL` variable). If you need those, take them from the
+- Upstream's read-only `search` and `fetch` tools — the ChatGPT / deep-research
+  compatibility aliases that let ChatGPT use Open Brain as a citable source — and
+  the `OPEN_BRAIN_CITATION_BASE_URL` variable they rely on. These were added
+  upstream on **2026-05-03**, *after* this mod was branched (late April 2026), so
+  they were never part of it — this is a timeline gap, not a deliberate removal.
+  To add them, copy the two tools from the
   [upstream repo](https://github.com/NateBJones-Projects/OB1).
 
 ## Features
