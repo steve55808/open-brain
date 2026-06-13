@@ -87,11 +87,9 @@ When enabled, the flow is:
 
 > **Important — one-time bootstrap:** this server only *refreshes* tokens; it does
 > not perform the initial interactive consent. You must obtain the first refresh
-> token once (register an Azure AD app, grant the `Tasks.ReadWrite offline_access`
-> scope, complete the auth-code flow) and insert it into the `ms_graph_tokens`
-> row before ToDo sync will work. Follow the
-> [upstream OB1 repo](https://github.com/NateBJones-Projects/OB1) for that initial
-> setup, since the consent/bootstrap step lives outside this function.
+> token once and insert it into the `ms_graph_tokens` row before ToDo sync will
+> work. Full step-by-step instructions are in
+> [Microsoft ToDo — one-time setup from scratch](#3-microsoft-todo--one-time-setup-from-scratch-optional).
 
 ## Tech stack
 
@@ -103,27 +101,176 @@ When enabled, the flow is:
 
 ## Setup
 
-1. **Prerequisites** — a Supabase project and an OpenRouter API key. In Supabase
-   you need:
-   - the `pgvector` extension enabled;
-   - a `thoughts` table (`content`, `embedding` vector, `metadata` jsonb,
-     `created_at`);
-   - the `match_thoughts` RPC for similarity search;
-   - **only if you want ToDo sync:** a `ms_graph_tokens` table holding a row
-     `id = 'microsoft_todo'` with columns `refresh_token`, `access_token`,
-     `access_token_expires_at`, `updated_at`, plus a registered Azure AD app
-     (see [How the Microsoft ToDo sync works](#how-the-microsoft-todo-sync-works)).
+You need a [Supabase](https://supabase.com/) project, an
+[OpenRouter](https://openrouter.ai/) API key, and the
+[Supabase CLI](https://supabase.com/docs/guides/cli). Microsoft ToDo is optional.
 
-   See the [upstream OB1 repo](https://github.com/NateBJones-Projects/OB1) for the
-   exact database schema and the one-time Microsoft consent/bootstrap.
-2. **Environment:** copy `.env.example` and fill in your values. **Never commit
-   real secrets** — `.gitignore` already excludes `.env` files.
-3. **Deploy** as a Supabase Edge Function:
-   ```bash
-   supabase functions deploy open-brain --no-verify-jwt
+> **Note on the database schema:** the SQL below is reconstructed from what
+> `index.ts` actually reads and writes, so it is functionally complete for this
+> server. It is not guaranteed to be byte-identical to the original OB1 schema
+> (index names or minor details may differ), but the server only depends on the
+> columns, the `match_thoughts` signature, and the `ms_graph_tokens` row shown here.
+
+### 1. Database schema (Supabase / Postgres)
+
+Run this in the Supabase SQL editor. The embedding dimension is **1536**, which
+matches OpenRouter's `text-embedding-3-small`.
+
+```sql
+-- pgvector for semantic search
+create extension if not exists vector;
+
+-- Captured thoughts
+create table if not exists thoughts (
+  id          uuid primary key default gen_random_uuid(),
+  content     text not null,
+  embedding   vector(1536),
+  metadata    jsonb not null default '{}'::jsonb,
+  created_at  timestamptz not null default now()
+);
+
+-- Approximate-nearest-neighbour index for cosine similarity
+create index if not exists thoughts_embedding_idx
+  on thoughts using ivfflat (embedding vector_cosine_ops) with (lists = 100);
+
+-- Similarity search used by the search_thoughts tool
+create or replace function match_thoughts (
+  query_embedding vector(1536),
+  match_threshold float,
+  match_count     int,
+  filter          jsonb default '{}'::jsonb
+)
+returns table (
+  id         uuid,
+  content    text,
+  metadata   jsonb,
+  similarity float,
+  created_at timestamptz
+)
+language plpgsql
+as $$
+begin
+  return query
+  select
+    t.id,
+    t.content,
+    t.metadata,
+    1 - (t.embedding <=> query_embedding) as similarity,
+    t.created_at
+  from thoughts t
+  where t.metadata @> filter
+    and 1 - (t.embedding <=> query_embedding) > match_threshold
+  order by t.embedding <=> query_embedding
+  limit match_count;
+end;
+$$;
+```
+
+If you want **Microsoft ToDo sync**, also create the token table (a single row
+holds the OAuth tokens; you fill in `refresh_token` in step 3):
+
+```sql
+create table if not exists ms_graph_tokens (
+  id                       text primary key,
+  refresh_token            text not null,
+  access_token             text,
+  access_token_expires_at  timestamptz,
+  updated_at               timestamptz default now()
+);
+```
+
+### 2. Environment variables
+
+Copy `.env.example` and fill in your values. **Never commit real secrets** —
+`.gitignore` already excludes `.env` files.
+
+| Variable | Required | Description |
+| --- | --- | --- |
+| `SUPABASE_URL` | ✅ | Supabase project URL. *Injected automatically* by the Supabase Edge runtime. |
+| `SUPABASE_SERVICE_ROLE_KEY` | ✅ | Service-role key. *Injected automatically* by the Supabase Edge runtime. |
+| `OPENROUTER_API_KEY` | ✅ | OpenRouter key for embeddings + metadata extraction. |
+| `MCP_ACCESS_KEY` | ✅ | Shared secret clients must send (`x-brain-key` header or `?key=`). Use a long random string. |
+| `MS_CLIENT_ID` | — | Azure AD app (client) ID. Enables ToDo sync. |
+| `MS_CLIENT_SECRET` | — | Azure AD app client secret. |
+| `MS_TODO_LIST_ID` | — | ID of the Microsoft ToDo list to write to. |
+| `MS_TIMEZONE` | — | IANA timezone for due dates/reminders. Defaults to `Europe/Rome`. |
+
+Set them on the function with `supabase secrets set KEY=value` (the two
+`SUPABASE_*` ones are provided by the platform and don't need setting).
+
+### 3. Microsoft ToDo — one-time setup from scratch (optional)
+
+Skip this whole section if you don't want ToDo sync. The server only ever
+*refreshes* tokens, so you bootstrap the first **refresh token** once, by hand.
+
+**a) Register an Azure AD application**
+
+1. Go to the [Azure Portal](https://portal.azure.com/) → **Microsoft Entra ID**
+   → **App registrations** → **New registration**.
+2. **Supported account types:** choose one that includes **personal Microsoft
+   accounts** (Microsoft ToDo is a consumer service), e.g. *"Accounts in any
+   organizational directory and personal Microsoft accounts"*.
+3. **Redirect URI:** platform **Web**, value `http://localhost`. (Used only to
+   capture the auth code once; it never has to actually serve a page.)
+4. Register. Copy the **Application (client) ID** → this is `MS_CLIENT_ID`.
+5. **Certificates & secrets** → **New client secret** → copy the secret **Value**
+   (not the ID) → this is `MS_CLIENT_SECRET`.
+6. **API permissions** → **Add a permission** → **Microsoft Graph** →
+   **Delegated permissions** → add `Tasks.ReadWrite` and `offline_access`.
+
+**b) Get the initial refresh token (OAuth authorization-code flow)**
+
+1. Open this URL in a browser (replace `MS_CLIENT_ID`), sign in and consent:
    ```
-4. **Connect a client** (e.g. Claude Desktop) to the function URL, passing your
-   `MCP_ACCESS_KEY` via the `x-brain-key` header or a `?key=` query parameter.
+   https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=MS_CLIENT_ID&response_type=code&redirect_uri=http://localhost&response_mode=query&scope=Tasks.ReadWrite%20offline_access
+   ```
+2. The browser redirects to `http://localhost/?code=…` and fails to load — that's
+   expected. Copy the long `code` value from the address bar.
+3. Exchange the code for tokens:
+   ```bash
+   curl -X POST https://login.microsoftonline.com/common/oauth2/v2.0/token \
+     -d client_id=MS_CLIENT_ID \
+     -d client_secret=MS_CLIENT_SECRET \
+     -d grant_type=authorization_code \
+     -d redirect_uri=http://localhost \
+     -d scope="Tasks.ReadWrite offline_access" \
+     -d code=PASTE_CODE_HERE
+   ```
+4. From the JSON response, copy the **`refresh_token`** and store it in Supabase:
+   ```sql
+   insert into ms_graph_tokens (id, refresh_token)
+   values ('microsoft_todo', 'PASTE_REFRESH_TOKEN_HERE');
+   ```
+
+**c) Find the target list ID (`MS_TODO_LIST_ID`)**
+
+Using the `access_token` from the previous response, list your ToDo lists and
+pick (or create) the one you want the server to write to:
+
+```bash
+# List existing lists — copy the "id" of the one you want
+curl -H "Authorization: Bearer ACCESS_TOKEN" \
+  https://graph.microsoft.com/v1.0/me/todo/lists
+
+# Or create a dedicated "Open Brain" list and use the id it returns
+curl -X POST https://graph.microsoft.com/v1.0/me/todo/lists \
+  -H "Authorization: Bearer ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"displayName":"Open Brain"}'
+```
+
+Set the chosen `id` as `MS_TODO_LIST_ID`.
+
+### 4. Deploy
+
+```bash
+supabase functions deploy open-brain --no-verify-jwt
+```
+
+### 5. Connect a client
+
+Point an MCP client (e.g. Claude Desktop) at the function URL, passing your
+`MCP_ACCESS_KEY` via the `x-brain-key` header or a `?key=` query parameter.
 
 ### Local development note
 
