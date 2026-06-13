@@ -32,6 +32,67 @@ The server exposes these MCP tools:
 | `list_todo_tasks` | List tasks in the Microsoft ToDo "Open Brain" list |
 | `complete_todo_task` / `update_todo_task` / `delete_todo_task` | Manage ToDo tasks |
 
+## How it works
+
+The server is a single Deno Edge Function exposing an MCP endpoint over HTTP.
+Every request must carry the shared secret `MCP_ACCESS_KEY` (via the
+`x-brain-key` header or a `?key=` query parameter); otherwise it returns `401`.
+
+**Capturing a thought** (`capture_thought`) runs this pipeline:
+
+1. **Embed** — the text is sent to OpenRouter (`text-embedding-3-small`) to get a
+   vector.
+2. **Extract metadata** — in parallel, `gpt-4o-mini` returns structured JSON:
+   `people`, `action_items`, `dates_mentioned`, `topics`, `type`, and — crucially
+   for the ToDo sync — `due_date`, `due_time`, and a `task_title`.
+3. **Decide on ToDo sync** — if the metadata contains a valid **future** `due_date`,
+   the thought is also pushed to Microsoft ToDo (see below). This is best-effort:
+   if the sync fails, the thought is still saved and a warning is returned.
+4. **Store** — the content, embedding, and final metadata (including
+   `ms_todo_task_id` when a task was created) are inserted into the `thoughts`
+   table in Supabase.
+
+**Retrieval** (`search_thoughts`) embeds the query and calls the Postgres
+`match_thoughts` RPC, which does a `pgvector` cosine-similarity search and
+returns the closest thoughts above a threshold.
+
+**Lifecycle linkage** — because the thought stores `ms_todo_task_id`, the ToDo
+tools accept *either* a Microsoft task ID *or* an Open Brain thought UUID.
+Completing or deleting a task also marks the linked thought closed
+(`completed_at` + `closed_reason`), keeping the two systems in sync.
+
+## How the Microsoft ToDo sync works
+
+This part is **optional** — if the `MS_*` variables are unset, every ToDo feature
+simply no-ops and the rest of the server works normally.
+
+When enabled, the flow is:
+
+- **Authentication** uses OAuth 2.0 against Microsoft Graph with the
+  `Tasks.ReadWrite offline_access` scope. The function never does an interactive
+  login at request time; instead it reads a **refresh token** stored in a Supabase
+  table called `ms_graph_tokens` (row `id = 'microsoft_todo'`), exchanges it for a
+  short-lived **access token** at `login.microsoftonline.com/common/oauth2/v2.0/token`,
+  and caches that access token (with its expiry) back into the same row. Refresh
+  tokens are rotated if Microsoft returns a new one.
+- **Task creation** — when a thought has a future date, the function `POST`s a task
+  to the list identified by `MS_TODO_LIST_ID`. The thought's text becomes the task
+  body and `task_title` (or the first line) becomes the title.
+- **Reminders** — a reminder (`isReminderOn` + `reminderDateTime`) is set **only**
+  when the user gave an explicit time. Date-only thoughts get a due date at noon
+  with no notification, to avoid timezone edge cases shifting the date.
+- **Timezone** — due/reminder datetimes are sent in the `MS_TIMEZONE` you
+  configure. Graph stores them as UTC, so on read the server converts back to
+  `MS_TIMEZONE` for display.
+
+> **Important — one-time bootstrap:** this server only *refreshes* tokens; it does
+> not perform the initial interactive consent. You must obtain the first refresh
+> token once (register an Azure AD app, grant the `Tasks.ReadWrite offline_access`
+> scope, complete the auth-code flow) and insert it into the `ms_graph_tokens`
+> row before ToDo sync will work. Follow the
+> [upstream OB1 repo](https://github.com/NateBJones-Projects/OB1) for that initial
+> setup, since the consent/bootstrap step lives outside this function.
+
 ## Tech stack
 
 - **Runtime:** [Deno](https://deno.com/) (Supabase Edge Function)
@@ -42,10 +103,19 @@ The server exposes these MCP tools:
 
 ## Setup
 
-1. **Prerequisites:** a Supabase project (with a `thoughts` table + `match_thoughts`
-   RPC and `pgvector`), an OpenRouter API key, and optionally a Microsoft Graph
-   app for ToDo sync. See the [upstream OB1 repo](https://github.com/NateBJones-Projects/OB1)
-   for the database schema and setup details.
+1. **Prerequisites** — a Supabase project and an OpenRouter API key. In Supabase
+   you need:
+   - the `pgvector` extension enabled;
+   - a `thoughts` table (`content`, `embedding` vector, `metadata` jsonb,
+     `created_at`);
+   - the `match_thoughts` RPC for similarity search;
+   - **only if you want ToDo sync:** a `ms_graph_tokens` table holding a row
+     `id = 'microsoft_todo'` with columns `refresh_token`, `access_token`,
+     `access_token_expires_at`, `updated_at`, plus a registered Azure AD app
+     (see [How the Microsoft ToDo sync works](#how-the-microsoft-todo-sync-works)).
+
+   See the [upstream OB1 repo](https://github.com/NateBJones-Projects/OB1) for the
+   exact database schema and the one-time Microsoft consent/bootstrap.
 2. **Environment:** copy `.env.example` and fill in your values. **Never commit
    real secrets** — `.gitignore` already excludes `.env` files.
 3. **Deploy** as a Supabase Edge Function:
