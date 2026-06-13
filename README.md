@@ -291,6 +291,22 @@ Point an MCP client (e.g. Claude Desktop) at the function URL, passing your
 and enable it for this workspace so the editor resolves the `Deno` global and
 JSR/npm imports (otherwise you'll see "Cannot find name 'Deno'" warnings).
 
+## Troubleshooting
+
+| Symptom | Likely cause & fix |
+| --- | --- |
+| **`401 Invalid or missing access key`** | The client isn't sending the right secret. Pass `MCP_ACCESS_KEY` via the `x-brain-key` header or `?key=…`. Make sure the value matches the `MCP_ACCESS_KEY` set on the function. |
+| **Every request 401s even with the key**, or the platform rejects it before your code runs | The function is enforcing Supabase JWT auth. Redeploy with `--no-verify-jwt` (this server does its own auth via `MCP_ACCESS_KEY`). |
+| **`OpenRouter embeddings failed` / `metadata extraction failed`** | Bad or rate-limited `OPENROUTER_API_KEY`, or no credit on the account. Verify the key and that the models (`text-embedding-3-small`, `gpt-4o-mini`) are accessible. |
+| **`search_thoughts` returns nothing** | Either nothing captured yet, or the `threshold` is too high — lower it (the tool defaults to `0.5`). Also confirm the embedding dimension is **1536** and `match_thoughts` exists. |
+| **Capture works but no ToDo task is created** | Expected unless the thought has a **future** `due_date`. Past/undated thoughts are intentionally not synced. Check the confirmation message for a `⚠ ToDo sync failed` note. |
+| **`Failed to read ms_graph_tokens: no row found`** | You skipped the bootstrap. Insert the `microsoft_todo` row with a valid `refresh_token` (see [step 3](#3-microsoft-todo--one-time-setup-from-scratch-optional)). |
+| **`MS token refresh failed: … invalid_grant`** | The refresh token expired or was revoked (Microsoft personal-account refresh tokens lapse after ~90 days of inactivity, or after a password change). Re-run the OAuth bootstrap to get a fresh one and update the row. |
+| **Task created but no notification** | Reminders are only set when the thought includes an explicit **time**. Date-only thoughts get a due date but no reminder, by design. |
+| **Due date is off by one day** | `MS_TIMEZONE` doesn't match your locale. Set it to your IANA zone (e.g. `Europe/Rome`); Graph stores UTC and the server converts back on read. |
+| **Claude Desktop can't connect / streaming errors** | Some connectors omit the `Accept: text/event-stream` header; the server already patches this. Ensure you're on the latest deploy and the URL includes your key. |
+| **Editor shows `Cannot find name 'Deno'` / `jsr:` errors** | Install the Deno extension and enable Deno for this folder, then *Developer: Reload Window* (see the note above). It doesn't affect the deployed function. |
+
 ## Attribution & License
 
 This project is a derivative of **[OB1](https://github.com/NateBJones-Projects/OB1)**
