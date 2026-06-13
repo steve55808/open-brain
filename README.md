@@ -105,46 +105,54 @@ You need a [Supabase](https://supabase.com/) project, an
 [OpenRouter](https://openrouter.ai/) API key, and the
 [Supabase CLI](https://supabase.com/docs/guides/cli). Microsoft ToDo is optional.
 
-> **Note on the database schema:** the SQL below is reconstructed from what
-> `index.ts` actually reads and writes, so it is functionally complete for this
-> server. It is not guaranteed to be byte-identical to the original OB1 schema
-> (index names or minor details may differ), but the server only depends on the
-> columns, the `match_thoughts` signature, and the `ms_graph_tokens` row shown here.
-
 ### 1. Database schema (Supabase / Postgres)
 
 Run this in the Supabase SQL editor. The embedding dimension is **1536**, which
-matches OpenRouter's `text-embedding-3-small`.
+matches OpenRouter's `text-embedding-3-small`. The similarity index uses **HNSW**.
 
 ```sql
--- pgvector for semantic search
-create extension if not exists vector;
+-- Extensions
+create extension if not exists vector;    -- pgvector (embeddings)
+create extension if not exists pgcrypto;  -- gen_random_uuid()
 
 -- Captured thoughts
 create table if not exists thoughts (
-  id          uuid primary key default gen_random_uuid(),
-  content     text not null,
-  embedding   vector(1536),
-  metadata    jsonb not null default '{}'::jsonb,
-  created_at  timestamptz not null default now()
+  id                   uuid primary key default gen_random_uuid(),
+  content              text not null,
+  embedding            vector(1536),
+  metadata             jsonb default '{}'::jsonb,
+  created_at           timestamptz default now(),
+  updated_at           timestamptz default now(),
+  content_fingerprint  text
 );
 
--- Approximate-nearest-neighbour index for cosine similarity
+-- Indexes
 create index if not exists thoughts_embedding_idx
-  on thoughts using ivfflat (embedding vector_cosine_ops) with (lists = 100);
+  on thoughts using hnsw (embedding vector_cosine_ops);   -- cosine similarity
+create index if not exists thoughts_metadata_idx
+  on thoughts using gin (metadata);                       -- metadata filters
+create index if not exists thoughts_created_at_idx
+  on thoughts using btree (created_at desc);              -- recent-first listing
+
+-- Deduplication on content_fingerprint
+create unique index if not exists thoughts_content_fingerprint_idx
+  on thoughts using btree (content_fingerprint);
+create unique index if not exists idx_thoughts_fingerprint
+  on thoughts using btree (content_fingerprint)
+  where content_fingerprint is not null;
 
 -- Similarity search used by the search_thoughts tool
 create or replace function match_thoughts (
-  query_embedding vector(1536),
-  match_threshold float,
-  match_count     int,
+  query_embedding vector,
+  match_threshold double precision default 0.7,
+  match_count     integer default 10,
   filter          jsonb default '{}'::jsonb
 )
 returns table (
   id         uuid,
   content    text,
   metadata   jsonb,
-  similarity float,
+  similarity double precision,
   created_at timestamptz
 )
 language plpgsql
@@ -158,13 +166,17 @@ begin
     1 - (t.embedding <=> query_embedding) as similarity,
     t.created_at
   from thoughts t
-  where t.metadata @> filter
-    and 1 - (t.embedding <=> query_embedding) > match_threshold
+  where 1 - (t.embedding <=> query_embedding) > match_threshold
+    and (filter = '{}'::jsonb or t.metadata @> filter)
   order by t.embedding <=> query_embedding
   limit match_count;
 end;
 $$;
 ```
+
+> **Note:** `updated_at` and `content_fingerprint` (plus its two unique indexes)
+> support deduplication carried over from OB1; the current `index.ts` doesn't
+> read or write them, but they're harmless to keep and match the live schema.
 
 If you want **Microsoft ToDo sync**, also create the token table (a single row
 holds the OAuth tokens; you fill in `refresh_token` in step 3):
@@ -175,7 +187,7 @@ create table if not exists ms_graph_tokens (
   refresh_token            text not null,
   access_token             text,
   access_token_expires_at  timestamptz,
-  updated_at               timestamptz default now()
+  updated_at               timestamptz not null default now()
 );
 ```
 
